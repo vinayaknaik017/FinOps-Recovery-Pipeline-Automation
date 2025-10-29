@@ -1,0 +1,61 @@
+﻿pipeline {
+  agent any
+
+  environment {
+    REGISTRY = "YOUR_ECR_REGISTRY" // e.g. 123456789012.dkr.ecr.us-east-1.amazonaws.com/discoverdollar
+    IMAGE = "${REGISTRY}/ml-service"
+    AWS_REGION = "us-east-1"
+  }
+
+  stages {
+    stage("Checkout") {
+      steps {
+        checkout scm
+      }
+    }
+    stage("Unit Tests") {
+      steps {
+        dir("app") {
+          sh "python -m pytest -q"
+        }
+      }
+    }
+    stage("Build Docker") {
+      steps {
+        sh "docker build -t ${IMAGE}:${BUILD_NUMBER} -f docker/Dockerfile ."
+      }
+    }
+    stage("Push Image") {
+      steps {
+        // Ensure Jenkins has AWS creds; prefer IAM role
+        sh '''
+          aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${REGISTRY}
+          docker push ${IMAGE}:${BUILD_NUMBER}
+          docker tag ${IMAGE}:${BUILD_NUMBER} ${IMAGE}:latest
+          docker push ${IMAGE}:latest
+        '''
+      }
+    }
+    stage("Terraform Apply") {
+      steps {
+        dir("terraform") {
+          sh "terraform init -input=false"
+          sh "terraform apply -auto-approve"
+        }
+      }
+    }
+    stage("Deploy to K8s") {
+      steps {
+        sh "bash ci-scripts/deploy.sh ${IMAGE}:${BUILD_NUMBER}"
+      }
+    }
+  }
+
+  post {
+    failure {
+      mail to: "devops-team@yourcompany.com",
+           subject: "Build failed: ${currentBuild.fullDisplayName}",
+           body: "Check Jenkins: ${env.BUILD_URL}"
+    }
+  }
+}
